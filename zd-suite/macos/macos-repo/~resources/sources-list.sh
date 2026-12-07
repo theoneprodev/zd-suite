@@ -19,8 +19,18 @@ command -v agent >/dev/null 2>&1 || curl -fsSL https://cursor.com/install | bash
 # ==================================================
 # Grok
 command -v grok >/dev/null 2>&1 || curl -fsSL https://x.ai/cli/install.sh | bash
+curl -fsSL  https://downloads.cursor.com/origin/install.sh | bash
 
 # ==================================================
+# Codex
+curl -fsSL https://chatgpt.com/codex/install.sh | sh
+
+# ==================================================
+# Hermes Agent
+command -v hermes >/dev/null 2>&1 || curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+
+
+
 
 # Detect Homebrew
 BREW_BIN=/opt/homebrew/bin/brew

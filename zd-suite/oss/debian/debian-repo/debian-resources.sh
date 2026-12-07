@@ -12,6 +12,12 @@ app_img=()
 
 apt_ready=0
 
+# nexus-agent: -n/--dry-run validates catalogs and reports what would be
+# installed, without installing, downloading, sourcing sources-list
+# scripts, upgrading or touching the repository/Desktop
+# (owner's request, 2026-12-05). Same behaviour as macos-resources.sh.
+DRY_RUN=0
+
 user=$(logname 2>/dev/null || echo "${SUDO_USER:-$USER}")
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
@@ -171,6 +177,33 @@ already_done() {
     return 1
 }
 
+# ---------------- DRY RUN ----------------
+
+# Tag an entry for the summary: installed / would install.
+dry_tag() {
+    printf '%s (%s)' "$1" "$2"
+}
+
+# Check a download URL without downloading it. Returns non-zero
+# if unreachable.
+dry_url() {
+    local url="$1" kind="$2"
+
+    if command -v curl >/dev/null 2>&1; then
+        if curl -fsIL --max-time 20 -o /dev/null "$url" 2>/dev/null ||
+           curl -fsL --max-time 20 -r 0-0 -o /dev/null "$url" 2>/dev/null; then
+            echo "[DRY][$kind] would download: $url"
+            return 0
+        fi
+    elif wget -q --spider --timeout=20 "$url" 2>/dev/null; then
+        echo "[DRY][$kind] would download: $url"
+        return 0
+    fi
+
+    printf '[DRY][%s] URL unreachable: %s\n' "$kind" "$url" >&2
+    return 1
+}
+
 # ---------------- APT PREPARATION ----------------
 
 apt_prepare() {
@@ -220,6 +253,21 @@ install_apt() {
         return 0
     fi
 
+    if (( DRY_RUN )); then
+        if apt_is_installed "$pkg"; then
+            echo "[DRY][APT] $pkg already installed"
+            apt_skipped+=("$pkg")
+        elif apt-cache show "$pkg" >/dev/null 2>&1; then
+            echo "[DRY][APT] $pkg: would install"
+            apt_pkg+=("$(dry_tag "$pkg" "would install")")
+        else
+            # May come from a repo that --sources adds; not an error.
+            echo "[DRY][APT] $pkg: would install (not in current apt lists; needs its repo from --sources)"
+            apt_pkg+=("$(dry_tag "$pkg" "would install, repo not added yet")")
+        fi
+        return 0
+    fi
+
     # Check the system package database.
     if apt_is_installed "$pkg"; then
         echo "[APT] $pkg already installed, skipping"
@@ -261,6 +309,12 @@ install_apt() {
 run_deb() {
     local url="$1"
     local tmp="/tmp/$(url_filename "$url")"
+
+    if (( DRY_RUN )); then
+        dry_url "$url" DEB || return 1
+        deb_pkg+=("$(dry_tag "$(url_filename "$url")" "would download")")
+        return 0
+    fi
 
     echo -e "\n[DEB] Downloading $url..."
 
@@ -313,6 +367,12 @@ run_appimage() {
     local url="$1"
     local dest="/usr/local/bin/$(url_filename "$url")"
 
+    if (( DRY_RUN )); then
+        dry_url "$url" AppImage || return 1
+        app_img+=("$(dry_tag "$dest" "would download")")
+        return 0
+    fi
+
     echo -e "\n[AppImage] Downloading $url..."
 
     sudo wget -q -L --show-progress "$url" -O "$dest" || {
@@ -339,6 +399,12 @@ run_tar() {
     filename="$(url_filename "$url")"
 
     local target_path="$dest/$filename"
+
+    if (( DRY_RUN )); then
+        dry_url "$url" TAR || return 1
+        src_code+=("$(dry_tag "$target_path" "would download")")
+        return 0
+    fi
 
     echo -e "\n[TAR] Downloading $url..."
 
@@ -413,6 +479,16 @@ install_resource() {
         --sources)
             [[ "$value" == /* ]] || value="$SCRIPT_DIR/$value"
 
+            if (( DRY_RUN )); then
+                [[ -f "$value" && -r "$value" ]] || {
+                    printf 'Unreadable source: %s\n' "$value" >&2
+                    return 1
+                }
+                bash -n "$value" || return 1
+                echo "[DRY][SOURCES] would run: $value (syntax OK)"
+                return 0
+            fi
+
             source "$value" || return 1
             ;;
 
@@ -474,6 +550,7 @@ dispatch_file() {
 usage() {
     echo -e "\nUsage: $0 -f <envfile>"
     echo -e "       $0 --file <envfile>"
+    echo -e "       $0 -n -f <envfile>   (dry run: check only, change nothing)"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -484,8 +561,8 @@ fi
 # ---------------- PARSE CLI ----------------
 
 PARSED=$(getopt \
-    --options f:h \
-    --longoptions file:,help \
+    --options f:nh \
+    --longoptions file:,dry-run,help \
     --name "$0" -- "$@") || exit 1
 
 eval set -- "$PARSED"
@@ -500,6 +577,11 @@ while true; do
             FILE="$2"
             MODE_COUNT=$((MODE_COUNT + 1))
             shift 2
+            ;;
+
+        -n|--dry-run)
+            DRY_RUN=1
+            shift
             ;;
 
         -h|--help)
@@ -538,7 +620,11 @@ fi
 
 # ---------------- INITIALIZATION ----------------
 
-initialize_repository || exit 1
+if (( DRY_RUN )); then
+    echo -e "[DRY RUN] Checking only: nothing will be installed, downloaded or changed.\n"
+else
+    initialize_repository || exit 1
+fi
 
 echo -e "\n============================================"
 
@@ -551,6 +637,12 @@ dispatch_file "$FILE" || status=$?
 echo -e "\n============================================\n"
 
 # ---------------- APPLICATIONS BACKUP ----------------
+
+if (( DRY_RUN )); then
+    echo -e "\n[DRY][APPLICATIONS] would rebuild $repo/applications from /usr/share/applications"
+    print_summary
+    exit "$status"
+fi
 
 echo -e "\n[APPLICATIONS] Rebuilding $repo/applications from /usr/share/applications..."
 

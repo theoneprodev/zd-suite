@@ -3,7 +3,7 @@ set -e
 export PATH="$HOME/.local/bin:$PATH"
 
 echo -e "\n============================================"
-\
+
 # ================================================== 
 # Spotify ISA <x86-64>
 [ -f /etc/apt/sources.list.d/spotify.list ] || {
@@ -31,6 +31,23 @@ echo -e "\n============================================"
 }
 
 # ==================================================
+# Cloudflared
+[ -f /etc/apt/sources.list.d/cloudflared.list ] || {
+    sudo mkdir -p --mode=0755 /usr/share/keyrings
+    curl -fsSL https://pkg.cloudflare.com/cloudflare-public-v2.gpg | sudo tee /usr/share/keyrings/cloudflare-public-v2.gpg >/dev/null
+    echo "deb [signed-by=/usr/share/keyrings/cloudflare-public-v2.gpg] https://pkg.cloudflare.com/cloudflared any main" | sudo tee /etc/apt/sources.list.d/cloudflared.list
+}
+
+# ==================================================
+# GitHub CLI
+[ -f /etc/apt/sources.list.d/github-cli.list ] || {
+    sudo mkdir -p --mode=0755 /etc/apt/keyrings
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
+    sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list
+}
+
+# ==================================================
 # Claude Code
 command -v claude >/dev/null 2>&1 || curl -fsSL https://claude.ai/install.sh | bash
 
@@ -45,6 +62,19 @@ command -v agent >/dev/null 2>&1 || curl https://cursor.com/install -fsS | bash
 # ==================================================
 # Grok
 command -v grok >/dev/null 2>&1 || curl -fsSL https://x.ai/cli/install.sh | bash
+curl -fsSL  https://downloads.cursor.com/origin/install.sh | bash
 
 # ==================================================
+# Codex
+curl -fsSL https://chatgpt.com/codex/install.sh | sh
+
+# ==================================================
+# Hermes Agent
+command -v hermes >/dev/null 2>&1 || curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+
+# ==================================================
+
+LOCAL_BIN='export PATH="$HOME/.local/bin:$PATH"'
+grep -qxF "$LOCAL_BIN" ~/.zshrc || echo "$LOCAL_BIN" >> ~/.zshrc && source ~/.zshrc
+
 echo -e "\n============================================"

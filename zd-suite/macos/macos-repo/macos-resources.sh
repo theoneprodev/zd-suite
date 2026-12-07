@@ -15,6 +15,11 @@ appstore_url=()
 
 brew_ready=0
 
+# nexus-agent: -n/--dry-run validates catalogs and reports what would be
+# installed, without installing, downloading, sourcing sources-list
+# scripts or touching the repository/Desktop (owner's request, 2026-12-05).
+DRY_RUN=0
+
 user="$USER"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
 
@@ -121,10 +126,14 @@ nexus_parse_file() {
 repo="$HOME/Documents/nexus-macos"
 store="$repo/macos-repo"
 desk="$HOME/Desktop/~Desktop"
+v12n="$HOME/Desktop/V12N"
+pake="$HOME/Desktop/Apps"
 
 bkp=(
     "$repo/"
     "$repo/applications"
+    "$v12n"
+    "$pake"
     "$desk"
     "$store/src"
     "$store/dmg"
@@ -154,6 +163,60 @@ already_done() {
     done
 
     return 1
+}
+
+# ---------------- DRY RUN ----------------
+
+# Tag an entry for the summary: installed / would install.
+dry_tag() {
+    printf '%s (%s)' "$1" "$2"
+}
+
+# Check a download URL without downloading it (HEAD, then a 1-byte GET
+# for servers that refuse HEAD). Returns non-zero if unreachable.
+dry_url() {
+    local url="$1" kind="$2"
+
+    [[ "$url" == https://* ]] || {
+        printf 'Expected HTTPS URL: %s\n' "$url" >&2
+        return 1
+    }
+
+    if curl -fsIL --proto '=https' --proto-redir '=https' \
+            --max-time 20 -o /dev/null "$url" 2>/dev/null ||
+       curl -fsL --proto '=https' --proto-redir '=https' \
+            --max-time 20 -r 0-0 -o /dev/null "$url" 2>/dev/null; then
+        echo "[DRY][$kind] would download: $url"
+        return 0
+    fi
+
+    printf '[DRY][%s] URL unreachable: %s\n' "$kind" "$url" >&2
+    return 1
+}
+
+# Dry-run check for a Homebrew formula or cask.
+dry_brew() {
+    local kind="$1" pkg="$2" label
+
+    [[ "$kind" == formula ]] && label=BREW || label=CASK
+
+    if ! brew_environment 2>/dev/null; then
+        echo "[DRY][$label] $pkg: would install (Homebrew not installed yet)"
+        return 0
+    fi
+
+    if brew list --"$kind" "$pkg" >/dev/null 2>&1; then
+        echo "[DRY][$label] $pkg already installed"
+        return 0
+    fi
+
+    if ! brew info --"$kind" "$pkg" >/dev/null 2>&1; then
+        printf '[DRY][%s] Unknown %s: %s\n' "$label" "$kind" "$pkg" >&2
+        return 1
+    fi
+
+    echo "[DRY][$label] $pkg: would install"
+    return 2
 }
 
 resource_path() {
@@ -196,9 +259,17 @@ brew_prepare() {
 # ---------------- BREW INSTALLATION ----------------
 
 install_brew() {
-    brew_environment || return 1
+    local pkg="$1" rc=0
 
-    local pkg="$1"
+    if (( DRY_RUN )); then
+        dry_brew formula "$pkg" || rc=$?
+        (( rc == 1 )) && return 1
+        (( rc == 2 )) && brew_pkg+=("$(dry_tag "$pkg" "would install")") ||
+            brew_pkg+=("$(dry_tag "$pkg" installed)")
+        return 0
+    fi
+
+    brew_environment || return 1
 
 
     if brew list --formula "$pkg" >/dev/null 2>&1; then
@@ -218,9 +289,17 @@ install_brew() {
 # ---------------- CASK INSTALLATION ----------------
 
 install_cask() {
-    brew_environment || return 1
+    local pkg="$1" rc=0
 
-    local pkg="$1"
+    if (( DRY_RUN )); then
+        dry_brew cask "$pkg" || rc=$?
+        (( rc == 1 )) && return 1
+        (( rc == 2 )) && cask_pkg+=("$(dry_tag "$pkg" "would install")") ||
+            cask_pkg+=("$(dry_tag "$pkg" installed)")
+        return 0
+    fi
+
+    brew_environment || return 1
 
 
     if brew list --cask "$pkg" >/dev/null 2>&1; then
@@ -240,7 +319,7 @@ install_cask() {
 # ---------------- MAS INSTALLATION ----------------
 
 install_mas() {
-    brew_environment || return 1
+    (( DRY_RUN )) || brew_environment || return 1
 
     local entry="$1"
     local id="${1#*=}"
@@ -250,6 +329,18 @@ install_mas() {
     if [[ ! "$entry" =~ ^([^=]+=)?[0-9]+$ ]]; then
         printf 'Invalid App Store entry: %s\n' "$entry" >&2
         return 1
+    fi
+
+    if (( DRY_RUN )); then
+        if command -v mas >/dev/null 2>&1 &&
+           mas list 2>/dev/null | awk '{print $1}' | grep -qx "$id"; then
+            echo "[DRY][MAS] $entry already installed"
+            mas_pkg+=("$(dry_tag "$entry" installed)")
+        else
+            echo "[DRY][MAS] $entry: would install"
+            mas_pkg+=("$(dry_tag "$entry" "would install")")
+        fi
+        return 0
     fi
 
     if ! command -v mas >/dev/null 2>&1; then
@@ -626,6 +717,12 @@ install_dmg_file() {
 run_dmg() {
     local url="$1" dir DOWNLOADED status=0
 
+    if (( DRY_RUN )); then
+        dry_url "$url" DMG || return 1
+        dmg_pkg+=("$(dry_tag "$(basename "${url%%[\?#]*}")" "would download")")
+        return 0
+    fi
+
     dir="$(mktemp -d)" || return 1
 
     if download "$url" "$dir" &&
@@ -650,6 +747,12 @@ run_dmg() {
 run_pkg() {
     local url="$1" dir DOWNLOADED status=0
 
+    if (( DRY_RUN )); then
+        dry_url "$url" PKG || return 1
+        pkg_pkg+=("$(dry_tag "$(basename "${url%%[\?#]*}")" "would download")")
+        return 0
+    fi
+
     dir="$(mktemp -d)" || return 1
 
     if download "$url" "$dir" &&
@@ -673,6 +776,12 @@ run_pkg() {
 
 run_zip() {
     local url="$1" dir DOWNLOADED status=0
+
+    if (( DRY_RUN )); then
+        dry_url "$url" ZIP || return 1
+        dmg_pkg+=("$(dry_tag "$(basename "${url%%[\?#]*}")" "would download")")
+        return 0
+    fi
 
     dir="$(mktemp -d)" || return 1
 
@@ -727,6 +836,12 @@ run_tar() {
     local url="$1" dir DOWNLOADED filename
     local dest="/usr/local/src"
     local status=0
+
+    if (( DRY_RUN )); then
+        dry_url "$url" TAR || return 1
+        src_code+=("$(dry_tag "$dest/$(basename "${url%%[\?#]*}")" "would download")")
+        return 0
+    fi
 
     dir="$(mktemp -d)" || return 1
 
@@ -804,6 +919,12 @@ install_resource() {
                 printf 'Unreadable source: %s\n' "$value" >&2
                 return 1
             }
+
+            if (( DRY_RUN )); then
+                bash -n "$value" || return 1
+                echo "[DRY][SOURCES] would run: $value (syntax OK)"
+                return 0
+            fi
 
             source "$value" || return 1
             ;;
@@ -893,6 +1014,7 @@ dispatch_file() {
 usage() {
     echo -e "\nUsage: $0 -f <envfile>"
     echo -e "       $0 --file <envfile>"
+    echo -e "       $0 -n -f <envfile>   (dry run: check only, change nothing)"
 }
 
 # ---------------- PARSE CLI ----------------
@@ -919,6 +1041,13 @@ while (( $# )); do
             MODE_COUNT=$((MODE_COUNT + 1))
 
             shift 2
+            ;;
+
+        -n|--dry-run)
+
+            DRY_RUN=1
+
+            shift
             ;;
 
         -h|--help)
@@ -967,7 +1096,11 @@ fi
 
 # ---------------- INITIALIZATION ----------------
 
-initialize_repository || exit 1
+if (( DRY_RUN )); then
+    echo -e "[DRY RUN] Checking only: nothing will be installed, downloaded or changed.\n"
+else
+    initialize_repository || exit 1
+fi
 
 # ---------------- EXECUTION ----------------
 
@@ -981,11 +1114,16 @@ echo -e "\n============================================\n"
 
 # ---------------- APPLICATION ALIASES ----------------
 
-echo -e "\n[APPLICATIONS] Refreshing Finder aliases in:"
+if (( DRY_RUN )); then
+    echo -e "\n[DRY][APPLICATIONS] would refresh Finder aliases in:"
+    printf '  %s\n' "$repo/applications" "$desk"
+else
+    echo -e "\n[APPLICATIONS] Refreshing Finder aliases in:"
 
-printf '  %s\n' "$repo/applications" "$desk"
+    printf '  %s\n' "$repo/applications" "$desk"
 
-refresh_application_aliases || status=1
+    refresh_application_aliases || status=1
+fi
 
 # ---------------- FINAL SUMMARY ----------------
 
