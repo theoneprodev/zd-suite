@@ -144,11 +144,23 @@ bkp=(
 # ---------------- INITIALIZATION ----------------
 
 initialize_repository() {
-    local path
+    local path link="$desk/Applications"
 
     for path in "${bkp[@]}"; do
         mkdir -p "$path" || return 1
     done
+
+    # nexus-agent: Keep the Applications shortcut alongside the Finder aliases.
+    if [[ -L "$link" && "$(readlink "$link")" == /Applications ]]; then
+        return 0
+    fi
+
+    if [[ -e "$link" || -L "$link" ]]; then
+        printf 'Refusing to replace existing Applications item: %s\n' "$link" >&2
+        return 1
+    fi
+
+    ln -s /Applications "$desk/"
 }
 
 # ---------------- FUNCTIONS ----------------
@@ -1117,6 +1129,7 @@ echo -e "\n============================================\n"
 if (( DRY_RUN )); then
     echo -e "\n[DRY][APPLICATIONS] would refresh Finder aliases in:"
     printf '  %s\n' "$repo/applications" "$desk"
+    printf '[DRY][APPLICATIONS] would link %s -> /Applications\n' "$desk/Applications"
 else
     echo -e "\n[APPLICATIONS] Refreshing Finder aliases in:"
 
